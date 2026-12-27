@@ -51,10 +51,21 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
             _queueSettings = queueOptions.Value;
             _response = new ResponseDto();
         }
+        private string? GetCurrentUserId()
+        {
+            return User.FindFirstValue("sub")
+                ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        }
 
         [HttpGet("GetCart/{userId}")]
-        public async Task<ResponseDto> GetCart(string userId)
+        public async Task<ActionResult<ResponseDto>> GetCart(string userId)
         {
+            var callerId = GetCurrentUserId();
+
+            if (string.IsNullOrWhiteSpace(callerId) || callerId != userId)
+            {
+                return Forbid();
+            }
             try
             {
                 CartDto cart = new CartDto()
@@ -103,6 +114,7 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
             }
             catch (Exception ex)
             {
+                _response.IsSuccess = false;
                 _response.Result = false;
                 _response.Message = ex.Message;
             }
@@ -151,8 +163,26 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
 
         //TODO: Draw relations between all dtos and models related to cart
         [HttpPost("CartUpsert")]
-        public async Task<ResponseDto> CartUpsert(CartDto cartDto)
+        public async Task<ActionResult<ResponseDto>> CartUpsert(CartDto cartDto)
         {
+            var callerId = GetCurrentUserId();
+
+            if (string.IsNullOrWhiteSpace(callerId) ||
+                callerId != cartDto.CartHeader?.UserId)
+            {
+                return Forbid();
+            }
+
+            var item = cartDto.CartDetails?.FirstOrDefault();
+
+            if (item == null || item.Count <= 0 || item.ProductId <= 0)
+            {
+                return BadRequest(new ResponseDto
+                {
+                    IsSuccess = false,
+                    Message = "Invalid product or quantity."
+                });
+            }
             try
             {
                 var cartHeaderFromDb = await _db.CartHeaders.AsNoTracking()
@@ -219,11 +249,31 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
         }
 
         [HttpPost("RemoveCart")]
-        public async Task<ResponseDto> RemoveCart([FromBody] int cartDetailsId)
+        public async Task<ActionResult<ResponseDto>> RemoveCart(
+            [FromBody] int cartDetailsId)
         {
+            var callerId = GetCurrentUserId();
+
+            if (string.IsNullOrWhiteSpace(callerId))
+            {
+                return Unauthorized();
+            }
+
             try
             {
-                CartDetails cartDetails = _db.CartDetails.First(u => u.CartDetailsId == cartDetailsId);
+                var cartDetails = await _db.CartDetails
+                    .FirstOrDefaultAsync(item =>
+                        item.CartDetailsId == cartDetailsId &&
+                        item.CartHeader.UserId == callerId);
+
+                if (cartDetails == null)
+                {
+                    return NotFound(new ResponseDto
+                    {
+                        IsSuccess = false,
+                        Message = "Cart item not found."
+                    });
+                }
 
                 int totalCountOfCartItem = _db.CartDetails
                                               .Where(u => u.CartHeaderId == cartDetails.CartHeaderId).Count();
