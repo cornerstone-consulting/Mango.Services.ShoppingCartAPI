@@ -98,16 +98,49 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
                         cart.CartHeader.CartTotal += (item.Count * item.Product.Price);
                     }
 
-                    if (!string.IsNullOrEmpty(cart.CartHeader.CouponCode))
+                    if (!string.IsNullOrWhiteSpace(cart.CartHeader.CouponCode))
                     {
-                        CouponDto coupon = await _couponService.GetCoupon(cart.CartHeader.CouponCode);
-                        if (coupon != null && cart.CartHeader.CartTotal > coupon.MinAmount)
+                        var coupon = await _couponService.GetCoupon(
+                            cart.CartHeader.CouponCode
+                        );
+
+                        if (coupon != null)
                         {
-                            cart.CartHeader.CartTotal -= coupon.DiscountAmount;
-                            cart.CartHeader.Discount = coupon.DiscountAmount;
+                            decimal subtotal =
+                                (decimal)cart.CartHeader.CartTotal;
+
+                            decimal discount = 0m;
+
+                            if (coupon.Percent.HasValue)
+                            {
+                                if (coupon.Percent.Value is 5 or 10 or 20)
+                                {
+                                    discount = Math.Round(
+                                        subtotal * coupon.Percent.Value / 100m,
+                                        2,
+                                        MidpointRounding.AwayFromZero
+                                    );
+                                }
+                            }
+                            else if (
+                                cart.CartHeader.CartTotal > coupon.MinAmount
+                            )
+                            {
+                                discount = (decimal)coupon.DiscountAmount;
+                            }
+
+                            discount = Math.Clamp(
+                                discount,
+                                0m,
+                                subtotal
+                            );
+
+                            cart.CartHeader.Discount = (double)discount;
+
+                            cart.CartHeader.CartTotal =
+                                (double)(subtotal - discount);
                         }
                     }
-
                 }
 
                 _response.Result = cart;
@@ -122,45 +155,87 @@ namespace Mango.Services.ShoppingCartAPI.Controllers
         }
 
         [HttpPost("ApplyCoupon")]
-        public async Task<ResponseDto> ApplyCoupon([FromBody] CartDto cartDto)
+        public async Task<ActionResult<ResponseDto>> ApplyCoupon(
+            [FromBody] CartDto cartDto)
         {
+            var callerId = GetCurrentUserId();
+
+            if (string.IsNullOrWhiteSpace(callerId) ||
+                callerId != cartDto?.CartHeader?.UserId)
+            {
+                return Forbid();
+            }
+
             try
             {
-                //.AsNoTracking() might need further review
-                var cartHeaderFromDb = await _db.CartHeaders.FirstAsync(u => u.UserId == cartDto.CartHeader.UserId);
-                cartHeaderFromDb.CouponCode = cartDto.CartHeader.CouponCode;
-                _db.CartHeaders.Update(cartHeaderFromDb);
+                var cartHeaderFromDb =
+                    await _db.CartHeaders.FirstOrDefaultAsync(
+                        u => u.UserId == callerId
+                    );
+
+                if (cartHeaderFromDb == null)
+                {
+                    return NotFound(new ResponseDto
+                    {
+                        IsSuccess = false,
+                        Message = "Cart not found."
+                    });
+                }
+
+                var code = cartDto.CartHeader.CouponCode?
+                    .Trim()
+                    .ToUpperInvariant();
+
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    var coupon = await _couponService.GetCoupon(code);
+
+                    if (coupon == null)
+                    {
+                        return BadRequest(new ResponseDto
+                        {
+                            IsSuccess = false,
+                            Message =
+                                "Coupon is invalid, expired or unavailable."
+                        });
+                    }
+                }
+
+                cartHeaderFromDb.CouponCode = code ?? "";
+
                 await _db.SaveChangesAsync();
+
                 _response.Result = true;
+                _response.IsSuccess = true;
+
+                return Ok(_response);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                _response.IsSuccess = false;
-                _response.Message = ex.Message;
+                return StatusCode(503, new ResponseDto
+                {
+                    IsSuccess = false,
+                    Message = "Unable to apply the coupon."
+                });
             }
-            return _response;
         }
 
         [HttpPost("RemoveCoupon")]
-        public async Task<ResponseDto> RemoveCoupon([FromBody] CartDto cartDto)
+        public async Task<ActionResult<ResponseDto>> RemoveCoupon(
+            [FromBody] CartDto cartDto)
         {
-            try
-            {
-                //.AsNoTracking() might need further review
-                var cartHeaderFromDb = await _db.CartHeaders.FirstAsync(u => u.UserId == cartDto.CartHeader.UserId);
-                cartHeaderFromDb.CouponCode = "";
-                _db.CartHeaders.Update(cartHeaderFromDb);
-                await _db.SaveChangesAsync();
-                _response.Result = true;
-            }
-            catch (Exception ex)
-            {
-                _response.IsSuccess = false;
-                _response.Message = ex.Message;
-            }
-            return _response;
-        }
+            var callerId = GetCurrentUserId();
 
+            if (string.IsNullOrWhiteSpace(callerId) ||
+                callerId != cartDto?.CartHeader?.UserId)
+            {
+                return Forbid();
+            }
+
+            cartDto.CartHeader.CouponCode = "";
+
+            return await ApplyCoupon(cartDto);
+        }
         //TODO: Draw relations between all dtos and models related to cart
         [HttpPost("CartUpsert")]
         public async Task<ActionResult<ResponseDto>> CartUpsert(CartDto cartDto)
