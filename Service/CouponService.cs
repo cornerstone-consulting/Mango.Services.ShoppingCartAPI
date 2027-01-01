@@ -1,36 +1,74 @@
 ﻿using Mango.Services.ShoppingCartAPI.Models.Dto;
 using Mango.Services.ShoppingCartAPI.Service.IService;
 using Newtonsoft.Json;
+using System.Net;
 
 namespace Mango.Services.ShoppingCartAPI.Service
 {
     public class CouponService : ICouponService
     {
         private readonly IHttpClientFactory _httpClient;
+
         public CouponService(IHttpClientFactory httpClient)
         {
             _httpClient = httpClient;
         }
-        public async Task<CouponDto> GetCoupon(string couponDode)
+
+        public async Task<CouponDto?> GetCoupon(string couponCode)
         {
+            if (string.IsNullOrWhiteSpace(couponCode))
+            {
+                return null;
+            }
+
+            var code = couponCode.Trim().ToUpperInvariant();
+
+            var encodedCode = Uri.EscapeDataString(code);
+
             var client = _httpClient.CreateClient("Coupon");
 
-            /// Check URL pattern used. Keep not that what endpoint
-            /// you are accessin must match URL and its pattern.
-            var response = await client.GetAsync($"/api/coupon/GetByCode/{couponDode}");
-            
-            /// Handle error if coupon not found. Response's Content is empty
-            /// makeing resp as null. Checking succces is inavlid for this.
-            
-            var apiContent = await response.Content.ReadAsStringAsync();
-            var resp = JsonConvert.DeserializeObject<ResponseDto>(apiContent);
+            var endpoint = code.StartsWith(
+                "MANGO-",
+                StringComparison.OrdinalIgnoreCase)
+                ? $"/api/coupon/ValidateMyCoupon/{encodedCode}"
+                : $"/api/coupon/GetByCode/{encodedCode}";
 
-            if (resp.IsSuccess)
+            using var response = await client.GetAsync(endpoint);
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                return JsonConvert.DeserializeObject<CouponDto>(
-                    Convert.ToString(resp.Result));
+                return null;
             }
-            return new CouponDto();
+
+            response.EnsureSuccessStatusCode();
+
+            var apiContent =
+                await response.Content.ReadAsStringAsync();
+
+            var result =
+                JsonConvert.DeserializeObject<ResponseDto>(
+                    apiContent
+                );
+
+            if (result == null ||
+                !result.IsSuccess ||
+                result.Result == null)
+            {
+                return null;
+            }
+
+            var coupon =
+                JsonConvert.DeserializeObject<CouponDto>(
+                    Convert.ToString(result.Result)!
+                );
+
+            if (coupon == null ||
+                string.IsNullOrWhiteSpace(coupon.CouponCode))
+            {
+                return null;
+            }
+
+            return coupon;
         }
     }
 }
