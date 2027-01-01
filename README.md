@@ -122,7 +122,12 @@ All endpoints require a JWT bearer token (`[Authorize]` on the controller, with 
 
 `ClearCart/{userId}` is destructive and is additionally restricted to the owner. The `sub` claim (or `ClaimTypes.NameIdentifier`, because JwtBearer maps `sub`) must equal `userId`, otherwise the API returns 403. It removes the details and header with two `ExecuteDeleteAsync` calls inside one transaction.
 
-**Known gap:** the other cart endpoints (`GetCart`, `CartUpsert`, `RemoveCart`, coupon operations, `EmailCartRequest`) are authenticated but do not check ownership, so any signed-in user can act on another user's cart. This is tracked as a follow-up.
+**Known gap:** the other cart endpoints (Cart retrieval, item insertion, item removal, cart clearing)
+and coupon application/removal enforce authenticated customer
+ownership. Customer identity is obtained from JWT claims.
+
+The cart-email endpoint remains authenticated, but its
+posted payload validation is a separate concern.
 
 ## Configuration
 
@@ -268,10 +273,10 @@ All routes are under `api/cart` and require a bearer token.
 
 | Route | Purpose | Notes |
 |---|---|---|
-| `GET GetCart/{userId}` | Fetch the cart with product data and coupon discount | Authenticated |
-| `POST CartUpsert` | Add or update a cart item | Authenticated |
-| `POST RemoveCart` | Remove a cart line (removes the header with the last line) | Authenticated |
-| `POST ApplyCoupon`, `POST RemoveCoupon` | Set or clear the cart's coupon code | Authenticated |
+| `GET GetCart/{userId}` | Fetch the cart with product data and coupon discount | Authenticated, owner-only |
+| `POST CartUpsert` | Add or update a cart item | Authenticated, owner-only |
+| `POST RemoveCart` | Remove a cart line (removes the header with the last line) | Authenticated, owner-only |
+| `POST ApplyCoupon`, `POST RemoveCoupon` | Set or clear the cart's coupon code | Authenticated, owner-only |
 | `POST ClearCart/{userId}` | Delete the user's cart | Owner only: 401 without a token, 403 for another user |
 | `POST EmailCartRequest` | Publish the cart to the email queue via `Mango.MessageBus` | Authenticated |
 
@@ -291,3 +296,57 @@ Provide a valid token issued by AuthAPI when invoking these endpoints.
 | Build error calling `SendMessage` / `RabbitMqQueueOptions` not found | The project is still on `Mango.MessageBus` 2.x; the csproj must reference 3.0.0. |
 | Swagger is unavailable | Swagger middleware is enabled only in the Development environment. |
 | Database startup/migration fails | Verify the database exists, credentials are valid, and the configured login can apply migrations. |
+
+## AI Shopping Assistant and Personalized Coupons
+
+ShoppingCartAPI provides authenticated cart operations for
+the Mango AI assistant.
+
+### Customer Ownership
+
+- Cart retrieval is restricted to the authenticated owner.
+- Cart insertion validates customer identity, product ID
+  and positive quantities.
+- Cart removal validates ownership of the requested cart item.
+- Cart clearing is restricted to the authenticated owner.
+- Coupon application and removal enforce cart ownership.
+
+The AI assistant performs allergy and stock checks before
+requesting cart insertion.
+
+### Coupon Types
+
+ShoppingCartAPI supports both existing fixed-amount coupons
+and customer-specific percentage-based coupons.
+
+| Coupon type | Validation endpoint |
+| --- | --- |
+| Public coupon | `/api/coupon/GetByCode/{code}` |
+| Personalized coupon | `/api/coupon/ValidateMyCoupon/{code}` |
+
+Personalized coupons are identified by the `MANGO-` prefix.
+
+CouponAPI validates customer ownership, coupon expiry and
+redemption status.
+
+### Discount Calculation
+
+Public coupons retain their existing fixed-amount discounts
+and minimum cart requirements.
+
+Personalized discounts are calculated using:
+
+```text
+Discount = Subtotal × Percentage / 100
+Final Total = Subtotal - Discount
+```
+
+Monetary discounts are rounded to two decimal places and
+limited to the cart subtotal.
+
+Applying a coupon does not redeem it. Redemption is recorded
+after successful order creation by the OrderAPI and CouponAPI
+checkout workflow.
+
+Invalid, expired, previously used or unrelated personalized
+coupons are rejected.
